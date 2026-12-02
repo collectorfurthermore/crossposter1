@@ -19,6 +19,10 @@ import requests
 LOG = logging.getLogger("crossposter")
 STATE = Path("state.json")
 API = "https://api.x.com/2"
+# Skip all X posts created before the user's December 2, 2026, 01:58:30 UTC
+# no-backlog request. This is the last snowflake ID at that millisecond.
+# Future posts still crosspost normally; do not reset state or republish history.
+NO_BACKLOG_BEFORE_X_ID = 2127945469920280575
 
 
 def required(key):
@@ -313,6 +317,11 @@ def run(x, bluesky, mastodon, state):
     for post in incoming:
         pid = post["id"]
         if int(pid) <= int(state.get("last_seen_id") or "0"):
+            continue
+        if int(pid) <= NO_BACKLOG_BEFORE_X_ID:
+            LOG.info("Skipped historical X post %s (backlog cutoff)", pid)
+            state["last_seen_id"] = pid
+            save(state)
             continue
         if post["repost"] or post.get("quote") or (post["reply_user"] and str(post["reply_user"]) != str(uid)):
             reason = "repost" if post["repost"] else "quote post" if post.get("quote") else "reply to another account"
