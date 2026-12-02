@@ -170,6 +170,51 @@ class LinkCardIntegrationTests(unittest.TestCase):
         publisher.client.send_post.assert_not_called()
 
     @patch("link_preview.preview_for", return_value=None)
+    def test_skipped_parent_publishes_standalone(self, preview):
+        from crosspost import Bluesky
+        publisher = Bluesky.__new__(Bluesky)
+        publisher.client = Mock()
+        publisher.client.detect_facets.return_value = []
+        publisher.client.send_post.return_value = Mock(uri="at://child", cid="child-cid")
+        child = {"text": "Reply to an X post skipped on Bluesky", "links": [], "images": []}
+        sent = publisher.publish(child, {"skipped": "exceeds Bluesky length limit"})
+        self.assertEqual(sent["uri"], "at://child")
+        self.assertIsNone(publisher.client.send_post.call_args.kwargs["reply_to"])
+        self.assertEqual(sent["root"], {"uri": "at://child", "cid": "child-cid"})
+
+    @patch("link_preview.preview_for", return_value=None)
+    def test_incomplete_parent_root_uses_valid_parent_as_root(self, preview):
+        from crosspost import Bluesky
+        publisher = Bluesky.__new__(Bluesky)
+        publisher.client = Mock()
+        publisher.client.detect_facets.return_value = []
+        publisher.client.send_post.return_value = Mock(uri="at://child", cid="child-cid")
+        post = {"text": "Second post", "links": [], "images": []}
+        parent = {"uri": "at://parent", "cid": "parent-cid", "root": {"skipped": "no URI"}}
+        sent = publisher.publish(post, parent)
+        reply = publisher.client.send_post.call_args.kwargs["reply_to"]
+        self.assertEqual(reply.root.uri, "at://parent")
+        self.assertEqual(reply.root.cid, "parent-cid")
+        self.assertEqual(reply.parent.uri, "at://parent")
+        self.assertEqual(sent["root"], {"uri": "at://parent", "cid": "parent-cid"})
+
+    @patch("link_preview.preview_for", return_value=None)
+    def test_valid_parent_preserves_thread_root(self, preview):
+        from crosspost import Bluesky
+        publisher = Bluesky.__new__(Bluesky)
+        publisher.client = Mock()
+        publisher.client.detect_facets.return_value = []
+        publisher.client.send_post.return_value = Mock(uri="at://child", cid="child-cid")
+        post = {"text": "Third post", "links": [], "images": []}
+        parent = {"uri": "at://parent", "cid": "parent-cid",
+                  "root": {"uri": "at://root", "cid": "root-cid"}}
+        sent = publisher.publish(post, parent)
+        reply = publisher.client.send_post.call_args.kwargs["reply_to"]
+        self.assertEqual(reply.root.uri, "at://root")
+        self.assertEqual(reply.parent.uri, "at://parent")
+        self.assertEqual(sent["root"], {"uri": "at://root", "cid": "root-cid"})
+
+    @patch("link_preview.preview_for", return_value=None)
     def test_plain_post_without_preview_stays_plain(self, preview):
         from crosspost import Bluesky
         publisher = Bluesky.__new__(Bluesky)
