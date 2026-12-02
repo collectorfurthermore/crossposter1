@@ -195,10 +195,19 @@ class Bluesky:
             raise ValueError("Post exceeds Bluesky length limits")
         reply = None
         root = None
-        if parent:
-            root = parent.get("root") or {"uri": parent["uri"], "cid": parent["cid"]}
+        # A parent may have been skipped on Bluesky (e.g., text too long),
+        # while Mastodon successfully published it. Such state has no AT URI/CID.
+        # Publish the child as a standalone Bluesky post instead of crashing
+        # and blocking the entire crossposting queue.
+        if isinstance(parent, dict) and parent.get("uri") and parent.get("cid"):
+            root_candidate = parent.get("root")
+            root = (
+                root_candidate
+                if isinstance(root_candidate, dict) and root_candidate.get("uri") and root_candidate.get("cid")
+                else {"uri": parent["uri"], "cid": parent["cid"]}
+            )
             reply = models.AppBskyFeedPost.ReplyRef(
-                root=models.ComAtprotoRepoStrongRef.Main(**root),
+                root=models.ComAtprotoRepoStrongRef.Main(uri=root["uri"], cid=root["cid"]),
                 parent=models.ComAtprotoRepoStrongRef.Main(uri=parent["uri"], cid=parent["cid"]))
         facets = self.client.detect_facets(text)
         if post["images"]:
