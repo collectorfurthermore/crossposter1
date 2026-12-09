@@ -95,7 +95,8 @@ class CrosspostPublishingTests(unittest.TestCase):
         bluesky = Mock()
         bluesky.publish.side_effect = RuntimeError("temporary Bluesky failure")
         state = {"initialized": True, "last_seen_id": "1", "x_user_id": "77", "posts": {}}
-        with tempfile.TemporaryDirectory() as temp, patch("crosspost.STATE", Path(temp) / "state.json"):
+        with tempfile.TemporaryDirectory() as temp, patch("crosspost.STATE", Path(temp) / "state.json"), \
+             patch("crosspost.NO_BACKLOG_BEFORE_X_ID", 0):
             with self.assertRaisesRegex(RuntimeError, "temporary Bluesky failure"):
                 run(x, bluesky, mastodon, state)
             self.assertEqual(state["posts"]["2"]["mastodon"], {"id": "mastodon-2"})
@@ -108,6 +109,101 @@ class CrosspostPublishingTests(unittest.TestCase):
             self.assertEqual(bluesky.publish.call_count, 2)
             self.assertEqual(state["last_seen_id"], "2")
 
+
+
+
+class NoBacklogTests(unittest.TestCase):
+    def test_advance_checkpoint_prevents_older_posts_even_without_publication(self):
+        from crosspost import NO_BACKLOG_BEFORE_X_ID
+        x = Mock()
+        x.user_id.return_value = "77"
+        x.new_posts.return_value = []
+        bluesky, mastodon = Mock(), Mock()
+        state = {"initialized": True, "last_seen_id": "2130514196051955804",
+                 "x_user_id": "77", "posts": {"2130514196051955804": {"mastodon": {"id": "old"}}}}
+        with tempfile.TemporaryDirectory() as temp, patch("crosspost.STATE", Path(temp) / "state.json"):
+            run(x, bluesky, mastodon, state)
+            self.assertEqual(state["last_seen_id"], str(NO_BACKLOG_BEFORE_X_ID))
+            self.assertEqual(state["posts"]["2130514196051955804"], {"mastodon": {"id": "old"}})
+        x.new_posts.assert_called_once_with(str(NO_BACKLOG_BEFORE_X_ID))
+        bluesky.publish.assert_not_called()
+        mastodon.publish.assert_not_called()
+
+    def test_only_new_posts_after_cutoff_publish(self):
+        from crosspost import NO_BACKLOG_BEFORE_X_ID
+        older = str(NO_BACKLOG_BEFORE_X_ID - 1)
+        fresh = str(NO_BACKLOG_BEFORE_X_ID + 1)
+        x = Mock()
+        x.user_id.return_value = "77"
+        x.new_posts.return_value = [
+            {"id": older, "text": "Old post", "images": [], "parent": None,
+             "reply_user": None, "repost": False, "quote": False},
+            {"id": fresh, "text": "Fresh post", "images": [], "parent": None,
+             "reply_user": None, "repost": False, "quote": False},
+        ]
+        state = {"initialized": True, "last_seen_id": "2130514196051955804", "x_user_id": "77", "posts": {}}
+        bluesky = Mock()
+        mastodon = Mock()
+        mastodon.publish.return_value = {"id": "new-masto"}
+        bluesky.publish.return_value = {"uri": "at://new", "cid": "new"}
+        with tempfile.TemporaryDirectory() as temp, patch("crosspost.STATE", Path(temp) / "state.json"):
+            run(x, bluesky, mastodon, state)
+        mastodon.publish.assert_called_once()
+        bluesky.publish.assert_called_once()
+        self.assertEqual(mastodon.publish.call_args.args[0]["id"], fresh)
+        self.assertEqual(bluesky.publish.call_args.args[0]["id"], fresh)
+        self.assertEqual(state["last_seen_id"], fresh)
+        self.assertNotIn(older, state["posts"])
+
+    def test_no_backlog_cutoff_does_not_reset_newer_checkpoint(self):
+        from crosspost import NO_BACKLOG_BEFORE_X_ID
+        checkpoint = str(NO_BACKLOG_BEFORE_X_ID + 42)
+        x = Mock()
+        x.user_id.return_value = "77"
+        x.new_posts.return_value = []
+        state = {"initialized": True, "last_seen_id": checkpoint, "x_user_id": "77", "posts": {}}
+        with tempfile.TemporaryDirectory() as temp, patch("crosspost.STATE", Path(temp) / "state.json"):
+            run(x, Mock(), Mock(), state)
+        self.assertEqual(state["last_seen_id"], checkpoint)
+        x.new_posts.assert_called_once_with(checkpoint)
+
+
+class MastodonMissingParentTests(unittest.TestCase):
+    def test_404_for_missing_reply_parent_retries_standalone(self):
+        from crosspost import Mastodon, APIStatusError
+        mastodon = Mastodon("https://journa.host", "unused-token")
+        post = {"id": "2130550000000000000", "text": "A reply", "images": []}
+        parent = {"id": "117754386895156571"}
+        with patch("crosspost.api", side_effect=[
+            APIStatusError("POST", "journa.host", 404),
+            {"id": "new-status", "url": "https://journa.host/@test/new-status"}
+        ]) as api:
+            result = mastodon.publish(post, parent)
+        self.assertEqual(result["id"], "new-status")
+        self.assertEqual(api.call_count, 2)
+        first = api.call_args_list[0]
+        second = api.call_args_list[1]
+        self.assertIn(("in_reply_to_id", parent["id"]), first.kwargs["data"])
+        self.assertFalse(any(key == "in_reply_to_id" for key, value in second.kwargs["data"]))
+        self.assertEqual(first.kwargs["headers"]["Idempotency-Key"], second.kwargs["headers"]["Idempotency-Key"])
+
+    def test_404_for_top_level_post_is_not_suppressed(self):
+        from crosspost import Mastodon, APIStatusError
+        mastodon = Mastodon("https://journa.host", "unused-token")
+        post = {"id": "2130550000000000000", "text": "A normal post", "images": []}
+        with patch("crosspost.api", side_effect=APIStatusError("POST", "journa.host", 404)) as api:
+            with self.assertRaises(APIStatusError):
+                mastodon.publish(post)
+        api.assert_called_once()
+
+    def test_non_404_reply_error_is_not_suppressed(self):
+        from crosspost import Mastodon, APIStatusError
+        mastodon = Mastodon("https://journa.host", "unused-token")
+        post = {"id": "2130550000000000000", "text": "A reply", "images": []}
+        with patch("crosspost.api", side_effect=APIStatusError("POST", "journa.host", 401)) as api:
+            with self.assertRaises(APIStatusError):
+                mastodon.publish(post, {"id": "117754386895156571"})
+        api.assert_called_once()
 
 
 class LinkCardIntegrationTests(unittest.TestCase):
