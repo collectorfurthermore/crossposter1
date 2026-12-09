@@ -79,7 +79,9 @@ class CrosspostPublishingTests(unittest.TestCase):
         x.new_posts.return_value = []
         state = {"initialized": True, "last_seen_id": "1", "x_user_id": "77", "posts": {}}
         lazy = LazyBluesky("example.bsky.social", "unused")
-        with patch("crosspost.Bluesky") as publisher:
+        with tempfile.TemporaryDirectory() as temp, \
+             patch("crosspost.STATE", Path(temp) / "state.json"), \
+             patch("crosspost.Bluesky") as publisher:
             run(x, lazy, Mock(), state)
         publisher.assert_not_called()
 
