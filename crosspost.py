@@ -19,6 +19,17 @@ import requests
 LOG = logging.getLogger("crossposter")
 STATE = Path("state.json")
 API = "https://api.x.com/2"
+# User requested no replay of the December 8 backlog at 2026-12-09 05:32:51 UTC.
+# Last possible X snowflake ID at that timestamp (Twitter epoch: 1288834974657 ms).
+NO_BACKLOG_BEFORE_X_ID = 2130536127923224575
+
+
+class APIStatusError(RuntimeError):
+    """An HTTP status failure without exposing response bodies or credentials."""
+
+    def __init__(self, method, hostname, status_code):
+        super().__init__(f"{method} {hostname} returned HTTP {status_code}")
+        self.status_code = status_code
 
 
 def required(key):
@@ -34,7 +45,7 @@ def api(method, url, **kwargs):
         r.raise_for_status()
         return r.json()
     except requests.HTTPError as e:
-        raise RuntimeError(f"{method} {urlparse(url).hostname} returned HTTP {e.response.status_code}") from e
+        raise APIStatusError(method, urlparse(url).hostname, e.response.status_code) from e
     except (requests.RequestException, ValueError) as e:
         raise RuntimeError(f"{method} {urlparse(url).hostname} request failed") from e
 
@@ -286,12 +297,22 @@ class Mastodon:
             raise ValueError("Post exceeds Mastodon's 500-character limit")
         data = [("status", post["text"]),
                 ("visibility", "public")]
-        if parent:
+        if isinstance(parent, dict) and parent.get("id"):
             data.append(("in_reply_to_id", str(parent["id"])))
         for image in post["images"][:4]:
             data.append(("media_ids[]", self.photo(image)))
         headers = {**self.auth, "Idempotency-Key": "newsground-x-" + post["id"]}
-        r = api("POST", self.base + "/api/v1/statuses", headers=headers, data=data)
+        endpoint = self.base + "/api/v1/statuses"
+        try:
+            r = api("POST", endpoint, headers=headers, data=data)
+        except APIStatusError as error:
+            if error.status_code != 404 or not any(key == "in_reply_to_id" for key, _ in data):
+                raise
+            # A deleted/unavailable Mastodon parent may cause a 404. Retry
+            # the same post without a reply target, preserving its idempotency key.
+            LOG.warning("Mastodon reply target unavailable (HTTP 404); retrying standalone")
+            standalone = [(key, value) for key, value in data if key != "in_reply_to_id"]
+            r = api("POST", endpoint, headers=headers, data=standalone)
         return {"id": str(r["id"]), "url": r.get("url")}
 
 
@@ -302,6 +323,13 @@ def run(x, bluesky, mastodon, state):
     if state.get("x_user_id") != uid:
         state["x_user_id"] = uid
         save(state)
+    # Advance the checkpoint before polling. This intentionally discards any
+    # unposted X posts from before the no-backlog cutoff, without changing
+    # already-saved per-platform publication receipts.
+    if state.get("initialized") and int(state.get("last_seen_id") or "0") < NO_BACKLOG_BEFORE_X_ID:
+        state["last_seen_id"] = str(NO_BACKLOG_BEFORE_X_ID)
+        save(state)
+        LOG.info("Advanced X checkpoint to no-backlog cutoff; historical posts will not publish")
     incoming = x.new_posts(state.get("last_seen_id"))
     LOG.info("Fetched %d new X post(s) after checkpoint %s", len(incoming), state.get("last_seen_id") or "(none)")
     if not state.get("initialized"):
@@ -313,6 +341,11 @@ def run(x, bluesky, mastodon, state):
     for post in incoming:
         pid = post["id"]
         if int(pid) <= int(state.get("last_seen_id") or "0"):
+            continue
+        if int(pid) <= NO_BACKLOG_BEFORE_X_ID:
+            LOG.info("Skipping historical X post %s (no-backlog cutoff)", pid)
+            state["last_seen_id"] = pid
+            save(state)
             continue
         if post["repost"] or post.get("quote") or (post["reply_user"] and str(post["reply_user"]) != str(uid)):
             reason = "repost" if post["repost"] else "quote post" if post.get("quote") else "reply to another account"
