@@ -19,9 +19,9 @@ import requests
 LOG = logging.getLogger("crossposter")
 STATE = Path("state.json")
 API = "https://api.x.com/2"
-# User requested no replay of the December 8 backlog at 2026-12-09 05:32:51 UTC.
-# Last possible X snowflake ID at that timestamp (Twitter epoch: 1288834974657 ms).
-NO_BACKLOG_BEFORE_X_ID = 2130536127923224575
+# Protect against replaying posts made before this request, on 2026-12-13
+# at 21:22:15 UTC. This is the last X snowflake ID at that millisecond.
+NO_BACKLOG_BEFORE_X_ID = 2132224603718680575
 
 
 class APIStatusError(RuntimeError):
@@ -308,11 +308,10 @@ class Mastodon:
         except APIStatusError as error:
             if error.status_code != 404 or not any(key == "in_reply_to_id" for key, _ in data):
                 raise
-            # A deleted/unavailable Mastodon parent may cause a 404. Retry
-            # the same post without a reply target, preserving its idempotency key.
-            LOG.warning("Mastodon reply target unavailable (HTTP 404); retrying standalone")
-            standalone = [(key, value) for key, value in data if key != "in_reply_to_id"]
-            r = api("POST", endpoint, headers=headers, data=standalone)
+            # A missing/deleted parent makes this reply meaningless on Mastodon.
+            # Do not retry it as a standalone post or halt the whole queue.
+            LOG.warning("Mastodon reply parent unavailable (HTTP 404); skipping orphan reply")
+            return {"skipped": "Mastodon reply parent unavailable"}
         return {"id": str(r["id"]), "url": r.get("url")}
 
 
@@ -354,19 +353,47 @@ def run(x, bluesky, mastodon, state):
             save(state)
             continue
         entry = state.setdefault("posts", {}).setdefault(pid, {})
-        parent = state["posts"].get(post["parent"], {}) if post["parent"] else {}
-        # Keep Mastodon independent when Bluesky login or publishing fails.
+        parent = state["posts"].get(post.get("parent"), {}) if post.get("parent") else {}
+
+        # Quote posts and replies to other accounts are already excluded above.
+        # Only mirror replies where the X parent was published on that network.
+        # Otherwise a reply to a skipped quote can appear out of context.
+        reply_to_self = post.get("reply_user") is not None and str(post["reply_user"]) == str(uid)
+        mastodon_parent = parent.get("mastodon")
+        bluesky_parent = parent.get("bluesky")
+        mastodon_parent_ok = isinstance(mastodon_parent, dict) and bool(mastodon_parent.get("id"))
+        bluesky_parent_ok = (
+            isinstance(bluesky_parent, dict)
+            and bool(bluesky_parent.get("uri"))
+            and bool(bluesky_parent.get("cid"))
+        )
+
+        # Keep each destination independent of the other destination's failures.
         if "mastodon" not in entry:
-            if fits_mastodon(post["text"]):
-                entry["mastodon"] = mastodon.publish(post, parent.get("mastodon"))
-                LOG.info("Published X post %s on Mastodon", pid)
+            if reply_to_self and not mastodon_parent_ok:
+                entry["mastodon"] = {"skipped": "reply parent not mirrored on Mastodon"}
+                LOG.info("Skipped X reply %s on Mastodon (no mirrored parent)", pid)
+            elif fits_mastodon(post["text"]):
+                entry["mastodon"] = mastodon.publish(
+                    post, mastodon_parent if reply_to_self else None
+                )
+                if isinstance(entry["mastodon"], dict) and entry["mastodon"].get("skipped"):
+                    LOG.info("Skipped X reply %s on Mastodon (parent unavailable)", pid)
+                else:
+                    LOG.info("Published X post %s on Mastodon", pid)
             else:
                 entry["mastodon"] = {"skipped": "exceeds Mastodon 500-character limit"}
                 LOG.info("Skipped X post %s on Mastodon (over 500 characters)", pid)
             save(state)
+
         if "bluesky" not in entry:
-            if fits_bluesky(post["text"]):
-                entry["bluesky"] = bluesky.publish(post, parent.get("bluesky"))
+            if reply_to_self and not bluesky_parent_ok:
+                entry["bluesky"] = {"skipped": "reply parent not mirrored on Bluesky"}
+                LOG.info("Skipped X reply %s on Bluesky (no mirrored parent)", pid)
+            elif fits_bluesky(post["text"]):
+                entry["bluesky"] = bluesky.publish(
+                    post, bluesky_parent if reply_to_self else None
+                )
                 LOG.info("Published X post %s on Bluesky", pid)
             else:
                 entry["bluesky"] = {"skipped": "exceeds Bluesky length limit"}
