@@ -252,6 +252,14 @@ class ReplyContextTests(unittest.TestCase):
         mastodon.publish.assert_not_called()
         self.assertEqual(state["last_seen_id"], "3")
 
+    def test_reply_with_parent_id_but_missing_reply_user_metadata_is_skipped(self):
+        # Be conservative when X includes a parent but omits user metadata.
+        posts = [self.tweet("3", parent="2", reply_to_self=False, text="Missing reply metadata")]
+        state, bluesky, mastodon = self.run_posts(posts)
+        bluesky.publish.assert_not_called()
+        mastodon.publish.assert_not_called()
+        self.assertEqual(state["last_seen_id"], "3")
+
     def test_regular_thread_preserves_reply_context(self):
         posts = [
             self.tweet("2", text="An original reporting post"),
