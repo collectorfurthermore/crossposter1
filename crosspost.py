@@ -358,7 +358,9 @@ def run(x, bluesky, mastodon, state):
         # Quote posts and replies to other accounts are already excluded above.
         # Only mirror replies where the X parent was published on that network.
         # Otherwise a reply to a skipped quote can appear out of context.
-        reply_to_self = post.get("reply_user") is not None and str(post["reply_user"]) == str(uid)
+        # A reply should never become standalone even if X omitted the
+        # in_reply_to_user_id field but supplied a referenced parent ID.
+        is_reply = bool(post.get("parent") or post.get("reply_user"))
         mastodon_parent = parent.get("mastodon")
         bluesky_parent = parent.get("bluesky")
         mastodon_parent_ok = isinstance(mastodon_parent, dict) and bool(mastodon_parent.get("id"))
@@ -370,12 +372,12 @@ def run(x, bluesky, mastodon, state):
 
         # Keep each destination independent of the other destination's failures.
         if "mastodon" not in entry:
-            if reply_to_self and not mastodon_parent_ok:
+            if is_reply and not mastodon_parent_ok:
                 entry["mastodon"] = {"skipped": "reply parent not mirrored on Mastodon"}
                 LOG.info("Skipped X reply %s on Mastodon (no mirrored parent)", pid)
             elif fits_mastodon(post["text"]):
                 entry["mastodon"] = mastodon.publish(
-                    post, mastodon_parent if reply_to_self else None
+                    post, mastodon_parent if is_reply else None
                 )
                 if isinstance(entry["mastodon"], dict) and entry["mastodon"].get("skipped"):
                     LOG.info("Skipped X reply %s on Mastodon (parent unavailable)", pid)
@@ -387,12 +389,12 @@ def run(x, bluesky, mastodon, state):
             save(state)
 
         if "bluesky" not in entry:
-            if reply_to_self and not bluesky_parent_ok:
+            if is_reply and not bluesky_parent_ok:
                 entry["bluesky"] = {"skipped": "reply parent not mirrored on Bluesky"}
                 LOG.info("Skipped X reply %s on Bluesky (no mirrored parent)", pid)
             elif fits_bluesky(post["text"]):
                 entry["bluesky"] = bluesky.publish(
-                    post, bluesky_parent if reply_to_self else None
+                    post, bluesky_parent if is_reply else None
                 )
                 LOG.info("Published X post %s on Bluesky", pid)
             else:
