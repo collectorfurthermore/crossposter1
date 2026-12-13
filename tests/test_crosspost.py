@@ -171,23 +171,16 @@ class NoBacklogTests(unittest.TestCase):
 
 
 class MastodonMissingParentTests(unittest.TestCase):
-    def test_404_for_missing_reply_parent_retries_standalone(self):
+    def test_404_for_missing_reply_parent_skips_without_reposting(self):
         from crosspost import Mastodon, APIStatusError
         mastodon = Mastodon("https://journa.host", "unused-token")
         post = {"id": "2130550000000000000", "text": "A reply", "images": []}
         parent = {"id": "117754386895156571"}
-        with patch("crosspost.api", side_effect=[
-            APIStatusError("POST", "journa.host", 404),
-            {"id": "new-status", "url": "https://journa.host/@test/new-status"}
-        ]) as api:
+        with patch("crosspost.api", side_effect=APIStatusError("POST", "journa.host", 404)) as api:
             result = mastodon.publish(post, parent)
-        self.assertEqual(result["id"], "new-status")
-        self.assertEqual(api.call_count, 2)
-        first = api.call_args_list[0]
-        second = api.call_args_list[1]
-        self.assertIn(("in_reply_to_id", parent["id"]), first.kwargs["data"])
-        self.assertFalse(any(key == "in_reply_to_id" for key, value in second.kwargs["data"]))
-        self.assertEqual(first.kwargs["headers"]["Idempotency-Key"], second.kwargs["headers"]["Idempotency-Key"])
+        self.assertEqual(result, {"skipped": "Mastodon reply parent unavailable"})
+        api.assert_called_once()
+        self.assertIn(("in_reply_to_id", parent["id"]), api.call_args.kwargs["data"])
 
     def test_404_for_top_level_post_is_not_suppressed(self):
         from crosspost import Mastodon, APIStatusError
@@ -206,6 +199,109 @@ class MastodonMissingParentTests(unittest.TestCase):
             with self.assertRaises(APIStatusError):
                 mastodon.publish(post, {"id": "117754386895156571"})
         api.assert_called_once()
+
+
+class ReplyContextTests(unittest.TestCase):
+    @staticmethod
+    def tweet(post_id, *, parent=None, quote=False, reply_to_self=False, text="A post"):
+        return {
+            "id": post_id, "text": text, "images": [], "links": [],
+            "parent": parent, "reply_user": "77" if reply_to_self else None,
+            "repost": False, "quote": quote,
+        }
+
+    def run_posts(self, posts, state=None):
+        x, bluesky, mastodon = Mock(), Mock(), Mock()
+        x.user_id.return_value = "77"
+        x.new_posts.return_value = posts
+        state = state or {"initialized": True, "last_seen_id": "1", "x_user_id": "77", "posts": {}}
+        bluesky.publish.side_effect = [
+            {"uri": f"at://post-{n}", "cid": f"cid-{n}"}
+            for n in range(1, 20)
+        ]
+        mastodon.publish.side_effect = [
+            {"id": f"mast-{n}"} for n in range(1, 20)
+        ]
+        with tempfile.TemporaryDirectory() as temp, \
+             patch("crosspost.STATE", Path(temp) / "state.json"), \
+             patch("crosspost.NO_BACKLOG_BEFORE_X_ID", 0):
+            run(x, bluesky, mastodon, state)
+        return state, bluesky, mastodon
+
+    def test_replies_to_skipped_quote_are_excluded_on_both_platforms(self):
+        # The quote itself is excluded, and so is the direct reply and its reply.
+        posts = [
+            self.tweet("2", quote=True, text="I quote another user"),
+            self.tweet("3", parent="2", reply_to_self=True, text="More about my quote"),
+            self.tweet("4", parent="3", reply_to_self=True, text="Even more"),
+        ]
+        state, bluesky, mastodon = self.run_posts(posts)
+        bluesky.publish.assert_not_called()
+        mastodon.publish.assert_not_called()
+        self.assertEqual(state["last_seen_id"], "4")
+        self.assertNotIn("2", state["posts"])
+        for pid in ("3", "4"):
+            self.assertIn("parent not mirrored", state["posts"][pid]["mastodon"]["skipped"])
+            self.assertIn("parent not mirrored", state["posts"][pid]["bluesky"]["skipped"])
+
+    def test_reply_to_unknown_parent_is_not_crossposted_standalone(self):
+        # A quote or external reply created before the checkpoint is not in state.
+        posts = [self.tweet("3", parent="2", reply_to_self=True, text="Lost context")]
+        state, bluesky, mastodon = self.run_posts(posts)
+        bluesky.publish.assert_not_called()
+        mastodon.publish.assert_not_called()
+        self.assertEqual(state["last_seen_id"], "3")
+
+    def test_reply_with_parent_id_but_missing_reply_user_metadata_is_skipped(self):
+        # Be conservative when X includes a parent but omits user metadata.
+        posts = [self.tweet("3", parent="2", reply_to_self=False, text="Missing reply metadata")]
+        state, bluesky, mastodon = self.run_posts(posts)
+        bluesky.publish.assert_not_called()
+        mastodon.publish.assert_not_called()
+        self.assertEqual(state["last_seen_id"], "3")
+
+    def test_regular_thread_preserves_reply_context(self):
+        posts = [
+            self.tweet("2", text="An original reporting post"),
+            self.tweet("3", parent="2", reply_to_self=True, text="Followup to reporting"),
+        ]
+        state, bluesky, mastodon = self.run_posts(posts)
+        self.assertEqual(mastodon.publish.call_count, 2)
+        self.assertEqual(bluesky.publish.call_count, 2)
+        mast_parent = mastodon.publish.call_args_list[1].args[1]
+        blue_parent = bluesky.publish.call_args_list[1].args[1]
+        self.assertEqual(mast_parent, state["posts"]["2"]["mastodon"])
+        self.assertEqual(blue_parent, state["posts"]["2"]["bluesky"])
+        self.assertEqual(state["last_seen_id"], "3")
+
+    def test_parent_too_long_for_bluesky_only_mastodon_reply_is_allowed(self):
+        posts = [
+            self.tweet("2", text="A" * 301),  # Valid Mastodon, too long Bluesky.
+            self.tweet("3", parent="2", reply_to_self=True, text="Short reply"),
+        ]
+        state, bluesky, mastodon = self.run_posts(posts)
+        bluesky.publish.assert_not_called()
+        self.assertEqual(mastodon.publish.call_count, 2)
+        self.assertIn("parent not mirrored", state["posts"]["3"]["bluesky"]["skipped"])
+        self.assertEqual(mastodon.publish.call_args_list[1].args[1],
+                         state["posts"]["2"]["mastodon"])
+
+    def test_quote_and_reply_are_extracted_from_x_referenced_tweets(self):
+        response = {
+            "data": [
+                {"id": "3", "author_id": "77", "text": "A reply",
+                 "in_reply_to_user_id": "77",
+                 "referenced_tweets": [{"type": "replied_to", "id": "2"}]},
+                {"id": "2", "author_id": "77", "text": "Quoted commentary",
+                 "referenced_tweets": [{"type": "quoted", "id": "999"}]},
+            ],
+            "meta": {},
+        }
+        with patch("crosspost.api", return_value=response):
+            extracted = X("scott", "unused", uid="77").new_posts("1")
+        self.assertTrue(extracted[0]["quote"])
+        self.assertEqual(extracted[1]["parent"], "2")
+        self.assertEqual(extracted[1]["reply_user"], "77")
 
 
 class LinkCardIntegrationTests(unittest.TestCase):
