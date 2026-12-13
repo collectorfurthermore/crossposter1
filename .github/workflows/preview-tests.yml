@@ -28,4 +28,7 @@ jobs:
       - name: Run offline tests only
         run: python -m unittest discover -s tests -v
       - name: Inspect real-site preview metadata without publishing
+        # NYT and other publishers may temporarily omit metadata or block probes.
+        # Keep diagnostics, but do not fail functional code tests over a live site.
+        continue-on-error: true
         run: PYTHONPATH=. python tests/smoke_real_urls.py
