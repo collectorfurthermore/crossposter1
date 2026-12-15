@@ -1,6 +1,6 @@
 {
   "initialized": true,
-  "last_seen_id": "2132748523536019879",
+  "last_seen_id": "2132861489610399918",
   "posts": {
     "2120692205782552803": {
       "bluesky": {
@@ -3092,6 +3092,15 @@
       "mastodon": {
         "id": "117788951333054972",
         "url": "https://journa.host/@scottmstedman/117788951333054972"
+      }
+    },
+    "2132861489610399918": {
+      "bluesky": {
+        "skipped": "exceeds Bluesky length limit"
+      },
+      "mastodon": {
+        "id": "117791074114432035",
+        "url": "https://journa.host/@scottmstedman/117791074114432035"
       }
     }
   },
