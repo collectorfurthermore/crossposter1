@@ -99,7 +99,7 @@ class CrosspostPublishingTests(unittest.TestCase):
         state = {"initialized": True, "last_seen_id": "1", "x_user_id": "77", "posts": {}}
         with tempfile.TemporaryDirectory() as temp, patch("crosspost.STATE", Path(temp) / "state.json"), \
              patch("crosspost.NO_BACKLOG_BEFORE_X_ID", 0):
-            with self.assertRaisesRegex(RuntimeError, "temporary Bluesky failure"):
+            with self.assertRaisesRegex(RuntimeError, "pending retry on bluesky"):
                 run(x, bluesky, mastodon, state)
             self.assertEqual(state["posts"]["2"]["mastodon"], {"id": "mastodon-2"})
             self.assertNotIn("bluesky", state["posts"]["2"])
@@ -112,6 +112,67 @@ class CrosspostPublishingTests(unittest.TestCase):
             self.assertEqual(state["last_seen_id"], "2")
 
 
+    def test_mastodon_outage_does_not_block_bluesky_or_lose_thread(self):
+        self.check_destination_outage("mastodon")
+
+    def test_bluesky_outage_does_not_block_mastodon_or_lose_thread(self):
+        self.check_destination_outage("bluesky")
+
+    def check_destination_outage(self, failed_name):
+        from crosspost import APIRequestError
+        x, bluesky, mastodon = Mock(), Mock(), Mock()
+        x.user_id.return_value = "77"
+        x.new_posts.return_value = [
+            ReplyContextTests.tweet("2", text="Original"),
+            ReplyContextTests.tweet("3", parent="2", reply_to_self=True),
+            ReplyContextTests.tweet("4", quote=True),
+            ReplyContextTests.tweet("5", text="Another original"),
+        ]
+        state = {"initialized": True, "last_seen_id": "1", "x_user_id": "77", "posts": {}}
+        pubs = {"mastodon": mastodon, "bluesky": bluesky}
+        healthy_name = "bluesky" if failed_name == "mastodon" else "mastodon"
+        failed, healthy = pubs[failed_name], pubs[healthy_name]
+
+        def mastodon_receipt(post, parent):
+            return {"id": "mast-" + post["id"]}
+
+        def bluesky_receipt(post, parent):
+            return {"uri": "at://post-" + post["id"], "cid": "cid-" + post["id"]}
+
+        callbacks = {"mastodon": mastodon_receipt, "bluesky": bluesky_receipt}
+        healthy.publish.side_effect = callbacks[healthy_name]
+        failed.publish.side_effect = APIRequestError("POST example.invalid request failed (ReadTimeout)")
+        with tempfile.TemporaryDirectory() as temp, \
+             patch("crosspost.STATE", Path(temp) / "state.json"), \
+             patch("crosspost.NO_BACKLOG_BEFORE_X_ID", 0):
+            from crosspost import load
+            with self.assertRaisesRegex(RuntimeError, "pending retry on " + failed_name):
+                run(x, bluesky, mastodon, state)
+            self.assertEqual(state["last_seen_id"], "1")
+            self.assertEqual(failed.publish.call_count, 1)
+            self.assertEqual([c.args[0]["id"] for c in healthy.publish.call_args_list], ["2", "3", "5"])
+            self.assertEqual(healthy.publish.call_args_list[1].args[1], state["posts"]["2"][healthy_name])
+            for pid in ("2", "3", "5"):
+                self.assertIn(healthy_name, state["posts"][pid])
+                self.assertNotIn(failed_name, state["posts"][pid])
+            self.assertNotIn("4", state["posts"])
+            # Simulate a new process loading the checkpoint written to disk.
+            state = load()
+            failed.publish.side_effect = callbacks[failed_name]
+            run(x, bluesky, mastodon, state)
+            self.assertEqual(healthy.publish.call_count, 3)
+            self.assertEqual([c.args[0]["id"] for c in failed.publish.call_args_list], ["2", "2", "3", "5"])
+            self.assertEqual(failed.publish.call_args_list[2].args[1], state["posts"]["2"][failed_name])
+            self.assertEqual(state["last_seen_id"], "5")
+            self.assertNotIn("4", state["posts"])
+
+    def test_api_errors_identify_timeouts_without_exposing_details(self):
+        import requests
+        from crosspost import APIRequestError, api
+        with patch("crosspost.requests.request", side_effect=requests.ReadTimeout("private request details")):
+            with self.assertRaisesRegex(APIRequestError, r"POST example.invalid request failed \(ReadTimeout\)") as error:
+                api("POST", "https://example.invalid/statuses")
+            self.assertNotIn("private request details", str(error.exception))
 
 
 class NoBacklogTests(unittest.TestCase):

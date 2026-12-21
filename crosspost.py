@@ -32,6 +32,10 @@ class APIStatusError(RuntimeError):
         self.status_code = status_code
 
 
+class APIRequestError(RuntimeError):
+    """A network or response-decoding failure with sanitized details."""
+
+
 def required(key):
     value = os.environ.get(key, "").strip()
     if not value:
@@ -47,7 +51,9 @@ def api(method, url, **kwargs):
     except requests.HTTPError as e:
         raise APIStatusError(method, urlparse(url).hostname, e.response.status_code) from e
     except (requests.RequestException, ValueError) as e:
-        raise RuntimeError(f"{method} {urlparse(url).hostname} request failed") from e
+        raise APIRequestError(
+            f"{method} {urlparse(url).hostname} request failed ({type(e).__name__})"
+        ) from e
 
 
 def load():
@@ -337,20 +343,25 @@ def run(x, bluesky, mastodon, state):
         save(state)
         LOG.info("Initialized at %s without publishing previous posts", state["last_seen_id"])
         return
+    # Stop only the failed destination for this batch. Keep the checkpoint at
+    # the last fully processed prefix so unfinished posts are fetched again.
+    failed_destinations = set()
     for post in incoming:
         pid = post["id"]
         if int(pid) <= int(state.get("last_seen_id") or "0"):
             continue
         if int(pid) <= NO_BACKLOG_BEFORE_X_ID:
             LOG.info("Skipping historical X post %s (no-backlog cutoff)", pid)
-            state["last_seen_id"] = pid
-            save(state)
+            if not failed_destinations:
+                state["last_seen_id"] = pid
+                save(state)
             continue
         if post["repost"] or post.get("quote") or (post["reply_user"] and str(post["reply_user"]) != str(uid)):
             reason = "repost" if post["repost"] else "quote post" if post.get("quote") else "reply to another account"
             LOG.info("Skipping X post %s (%s)", pid, reason)
-            state["last_seen_id"] = pid
-            save(state)
+            if not failed_destinations:
+                state["last_seen_id"] = pid
+                save(state)
             continue
         entry = state.setdefault("posts", {}).setdefault(pid, {})
         parent = state["posts"].get(post.get("parent"), {}) if post.get("parent") else {}
@@ -370,44 +381,56 @@ def run(x, bluesky, mastodon, state):
             and bool(bluesky_parent.get("cid"))
         )
 
-        # Keep each destination independent of the other destination's failures.
-        if "mastodon" not in entry:
-            if is_reply and not mastodon_parent_ok:
-                entry["mastodon"] = {"skipped": "reply parent not mirrored on Mastodon"}
-                LOG.info("Skipped X reply %s on Mastodon (no mirrored parent)", pid)
-            elif fits_mastodon(post["text"]):
-                entry["mastodon"] = mastodon.publish(
-                    post, mastodon_parent if is_reply else None
-                )
-                if isinstance(entry["mastodon"], dict) and entry["mastodon"].get("skipped"):
-                    LOG.info("Skipped X reply %s on Mastodon (parent unavailable)", pid)
-                else:
-                    LOG.info("Published X post %s on Mastodon", pid)
+        # Process the healthy destination even if its peer is unavailable.
+        # Pausing the failed destination until the next run preserves order
+        # and avoids permanently skipping replies to a temporarily failed parent.
+        destinations = (
+            ("mastodon", mastodon, mastodon_parent, mastodon_parent_ok,
+             fits_mastodon, "exceeds Mastodon 500-character limit"),
+            ("bluesky", bluesky, bluesky_parent, bluesky_parent_ok,
+             fits_bluesky, "exceeds Bluesky length limit"),
+        )
+        for name, publisher, parent_receipt, parent_ok, fits, length_reason in destinations:
+            if name in entry or name in failed_destinations:
+                continue
+            if is_reply and not parent_ok:
+                entry[name] = {"skipped": f"reply parent not mirrored on {name.title() if name == 'mastodon' else 'Bluesky'}"}
+                LOG.info("Skipped X reply %s on %s (no mirrored parent)", pid, name)
+            elif not fits(post["text"]):
+                entry[name] = {"skipped": length_reason}
+                LOG.info("Skipped X post %s on %s (%s)", pid, name, length_reason)
             else:
-                entry["mastodon"] = {"skipped": "exceeds Mastodon 500-character limit"}
-                LOG.info("Skipped X post %s on Mastodon (over 500 characters)", pid)
+                try:
+                    receipt = publisher.publish(post, parent_receipt if is_reply else None)
+                except Exception as error:
+                    failed_destinations.add(name)
+                    # Never log arbitrary provider response bodies or credentials.
+                    detail = (str(error) if isinstance(error, (APIStatusError, APIRequestError))
+                              else type(error).__name__)
+                    LOG.error("%s failed for X post %s: %s; will retry next run",
+                              name, pid, detail)
+                    continue
+                entry[name] = receipt
+                if isinstance(receipt, dict) and receipt.get("skipped"):
+                    LOG.info("Skipped X post %s on %s (%s)", pid, name, receipt["skipped"])
+                else:
+                    LOG.info("Published X post %s on %s", pid, name)
+            # Persist immediately; never publish twice because the other platform failed.
             save(state)
 
-        if "bluesky" not in entry:
-            if is_reply and not bluesky_parent_ok:
-                entry["bluesky"] = {"skipped": "reply parent not mirrored on Bluesky"}
-                LOG.info("Skipped X reply %s on Bluesky (no mirrored parent)", pid)
-            elif fits_bluesky(post["text"]):
-                entry["bluesky"] = bluesky.publish(
-                    post, bluesky_parent if is_reply else None
-                )
-                LOG.info("Published X post %s on Bluesky", pid)
-            else:
-                entry["bluesky"] = {"skipped": "exceeds Bluesky length limit"}
-                LOG.info("Skipped X post %s on Bluesky (exceeds length limit); Mastodon remains eligible", pid)
+        if not failed_destinations:
+            state["last_seen_id"] = pid
             save(state)
-        state["last_seen_id"] = pid
-        save(state)
-        LOG.info("Processed X post %s for crossposting", pid)
-    if len(state["posts"]) > 2000:
+            LOG.info("Processed X post %s for crossposting", pid)
+
+    # Do not prune receipts for pending posts or their parents during an outage.
+    if not failed_destinations and len(state["posts"]) > 2000:
         keep = sorted(state["posts"], key=int)[-2000:]
         state["posts"] = {p: state["posts"][p] for p in keep}
         save(state)
+    if failed_destinations:
+        raise RuntimeError("Crossposting incomplete; pending retry on "
+                           + ", ".join(sorted(failed_destinations)))
 
 
 def main():
