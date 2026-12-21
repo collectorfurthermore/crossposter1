@@ -1,6 +1,6 @@
 {
   "initialized": true,
-  "last_seen_id": "2134888644343439568",
+  "last_seen_id": "2134878080334471675",
   "posts": {
     "2120692205782552803": {
       "bluesky": {
@@ -3542,18 +3542,12 @@
       }
     },
     "2134888278021283880": {
-      "bluesky": {
-        "skipped": "exceeds Bluesky length limit"
-      },
       "mastodon": {
         "id": "117822754906060185",
         "url": "https://journa.host/@scottmstedman/117822754906060185"
       }
     },
     "2134888644343439568": {
-      "bluesky": {
-        "skipped": "reply parent not mirrored on Bluesky"
-      },
       "mastodon": {
         "id": "117822756140505794",
         "url": "https://journa.host/@scottmstedman/117822756140505794"

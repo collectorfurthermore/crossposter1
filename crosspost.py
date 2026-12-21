@@ -78,6 +78,17 @@ def fits_bluesky(text):
     return len(regex.findall(r"\X", text)) <= 300 and len(text.encode("utf-8")) <= 3000
 
 
+def bluesky_post(post):
+    """Keep full URLs unless X's own short links make an over-limit post fit."""
+    if fits_bluesky(post["text"]):
+        return post
+    shortened = post.get("bluesky_short_text")
+    if shortened and fits_bluesky(shortened):
+        LOG.info("Using original X short links for Bluesky post %s", post["id"])
+        return {**post, "text": shortened}
+    return post
+
+
 def fits_mastodon(text):
     """Skip posts longer than 500 characters; never truncate them."""
     return len(text) <= 500
@@ -127,6 +138,7 @@ class X:
                 parent = next((r["id"] for r in refs if r["type"] == "replied_to"), None)
                 note = p.get("note_tweet") or {}
                 txt = note.get("text") or p.get("text", "")
+                short_txt = txt
                 links = []
                 for u in (note.get("entities") or p.get("entities") or {}).get("urls", []):
                     short = u.get("url", "")
@@ -143,11 +155,24 @@ class X:
                         )
                     )
                     if short:
-                        txt = txt.replace(short, "" if is_native_media_link and (images or video) else target)
-                txt = txt.strip()
+                        if is_native_media_link and (images or video):
+                            txt = txt.replace(short, "")
+                            short_txt = short_txt.replace(short, "")
+                        else:
+                            txt = txt.replace(short, target)
+                            # Use only genuine HTTPS t.co URLs supplied by X itself.
+                            # Do not send URLs to an external shortening service.
+                            if not (re.fullmatch(r"https://t\.co/[A-Za-z0-9]+", short)
+                                    and target.startswith(("https://", "http://"))
+                                    and len(short) < len(target)):
+                                short_txt = short_txt.replace(short, target)
+                txt, short_txt = txt.strip(), short_txt.strip()
                 if video:
-                    txt += f"\n\nVideo: {x_link(p['id'])}"
+                    suffix = f"\n\nVideo: {x_link(p['id'])}"
+                    txt += suffix
+                    short_txt += suffix
                 found.append({"id": str(p["id"]), "text": txt, "images": images, "links": links,
+                              "bluesky_short_text": short_txt,
                               "parent": parent, "reply_user": p.get("in_reply_to_user_id"),
                               "repost": any(r.get("type") == "retweeted" for r in refs),
                               "quote": any(r.get("type") == "quoted" for r in refs)})
@@ -396,12 +421,15 @@ def run(x, bluesky, mastodon, state):
             if is_reply and not parent_ok:
                 entry[name] = {"skipped": f"reply parent not mirrored on {name.title() if name == 'mastodon' else 'Bluesky'}"}
                 LOG.info("Skipped X reply %s on %s (no mirrored parent)", pid, name)
-            elif not fits(post["text"]):
-                entry[name] = {"skipped": length_reason}
-                LOG.info("Skipped X post %s on %s (%s)", pid, name, length_reason)
             else:
+                outbound = bluesky_post(post) if name == "bluesky" else post
+                if not fits(outbound["text"]):
+                    entry[name] = {"skipped": length_reason}
+                    LOG.info("Skipped X post %s on %s (%s)", pid, name, length_reason)
+                    save(state)
+                    continue
                 try:
-                    receipt = publisher.publish(post, parent_receipt if is_reply else None)
+                    receipt = publisher.publish(outbound, parent_receipt if is_reply else None)
                 except Exception as error:
                     failed_destinations.add(name)
                     # Never log arbitrary provider response bodies or credentials.

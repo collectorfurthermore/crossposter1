@@ -71,8 +71,89 @@ class CrosspostMediaTests(unittest.TestCase):
         self.assertTrue(fits_mastodon("x" * 500))
         self.assertFalse(fits_mastodon("x" * 501))
 
+    def test_x_short_links_preserved_for_bluesky_only(self):
+        from crosspost import bluesky_post
+        prefix = "A" * 240 + " "
+        article = "https://thenewsground.com/" + "reporting-" * 12
+        short_url = "https://t.co/Article123"
+        photo_url = "https://t.co/Photo123"
+        post_id = "2134888278021283880"
+        response = {
+            "data": [{
+                "id": post_id, "author_id": "77",
+                "note_tweet": {"text": prefix + short_url + " " + photo_url,
+                               "entities": {"urls": [
+                                   {"url": short_url, "expanded_url": article},
+                                   {"url": photo_url, "display_url": "pic.x.com/photo",
+                                    "expanded_url": "https://x.com/user/status/" + post_id + "/photo/1"},
+                               ]}},
+                "attachments": {"media_keys": ["3_123"]},
+            }],
+            "includes": {"media": [{"media_key": "3_123", "type": "photo",
+                                   "url": "https://pbs.twimg.com/media/photo.jpg"}]},
+            "meta": {},
+        }
+        with patch("crosspost.api", return_value=response):
+            post = X("tester", "unused", uid="77").new_posts("1")[0]
+        self.assertEqual(post["text"], prefix + article)
+        self.assertFalse(fits_bluesky(post["text"]))
+        shortened = bluesky_post(post)
+        self.assertEqual(shortened["text"], prefix + short_url)
+        self.assertTrue(fits_bluesky(shortened["text"]))
+        self.assertEqual(shortened["links"], post["links"])
+        self.assertIn(article, shortened["links"])
+        self.assertEqual(shortened["images"], post["images"])
+        self.assertNotIn(photo_url, shortened["text"])
+        self.assertEqual(post["text"], prefix + article)
+
+    def test_shortening_only_if_necessary_and_sufficient(self):
+        from crosspost import bluesky_post
+        post = {"id": "1", "text": "Read https://example.com/article",
+                "bluesky_short_text": "Read https://t.co/abc"}
+        self.assertIs(bluesky_post(post), post)
+        post = {"id": "1", "text": "a" * 301 + " https://example.com/article",
+                "bluesky_short_text": "a" * 301 + " https://t.co/abc"}
+        self.assertIs(bluesky_post(post), post)
+        no_link = {"text": "a" * 301}
+        self.assertIs(bluesky_post(no_link), no_link)
+
+    def test_non_x_shortener_is_not_used(self):
+        from crosspost import bluesky_post
+        prefix = "x" * 250 + " "
+        target = "https://example.com/" + "x" * 100
+        response = {"data": [{"id": "2", "author_id": "77",
+                    "text": prefix + "https://other.example/a",
+                    "entities": {"urls": [{"url": "https://other.example/a",
+                                          "expanded_url": target}]}}], "meta": {}}
+        with patch("crosspost.api", return_value=response):
+            post = X("tester", "unused", uid="77").new_posts("1")[0]
+        self.assertIs(bluesky_post(post), post)
+        self.assertEqual(post["text"], prefix + target)
+
 
 class CrosspostPublishingTests(unittest.TestCase):
+    def test_over_limit_link_shortens_on_bluesky_and_preserves_thread(self):
+        x, bluesky, mastodon = Mock(), Mock(), Mock()
+        article = "https://example.com/" + "a" * 100
+        prefix = "a" * 240 + " "
+        original = ReplyContextTests.tweet("2", text=prefix + article)
+        original.update(links=[article], bluesky_short_text=prefix + "https://t.co/abc")
+        reply = ReplyContextTests.tweet("3", parent="2", reply_to_self=True)
+        x.user_id.return_value = "77"
+        x.new_posts.return_value = [original, reply]
+        mastodon.publish.return_value = {"id": "mast-2"}
+        bluesky.publish.return_value = {"uri": "at://post", "cid": "cid"}
+        state = {"initialized": True, "last_seen_id": "1", "x_user_id": "77", "posts": {}}
+        with tempfile.TemporaryDirectory() as temp, \
+             patch("crosspost.STATE", Path(temp) / "state.json"), \
+             patch("crosspost.NO_BACKLOG_BEFORE_X_ID", 0):
+            run(x, bluesky, mastodon, state)
+        self.assertEqual(mastodon.publish.call_args_list[0].args[0]["text"], prefix + article)
+        self.assertEqual(bluesky.publish.call_args_list[0].args[0]["text"], prefix + "https://t.co/abc")
+        self.assertEqual(bluesky.publish.call_args_list[0].args[0]["links"], [article])
+        self.assertEqual(bluesky.publish.call_args_list[1].args[1], state["posts"]["2"]["bluesky"])
+        self.assertEqual(state["last_seen_id"], "3")
+
     def test_no_bluesky_login_on_empty_feed(self):
         x = Mock()
         x.user_id.return_value = "77"
