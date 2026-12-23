@@ -1,6 +1,6 @@
 {
   "initialized": true,
-  "last_seen_id": "2135602245312163917",
+  "last_seen_id": "2135605217618166206",
   "posts": {
     "2120692205782552803": {
       "bluesky": {
@@ -3701,6 +3701,20 @@
       "mastodon": {
         "id": "117832519489330505",
         "url": "https://journa.host/@scottmstedman/117832519489330505"
+      }
+    },
+    "2135605217618166206": {
+      "bluesky": {
+        "cid": "bafyreid742uiacusiq3oaumpmao7nygjlvtwi6oot7hkxwqelqmysbirei",
+        "root": {
+          "cid": "bafyreid742uiacusiq3oaumpmao7nygjlvtwi6oot7hkxwqelqmysbirei",
+          "uri": "at://did:plc:euyf4mz2nnshoyvsp2rr7hmn/app.bsky.feed.post/3n5csxzrwiq2g"
+        },
+        "uri": "at://did:plc:euyf4mz2nnshoyvsp2rr7hmn/app.bsky.feed.post/3n5csxzrwiq2g"
+      },
+      "mastodon": {
+        "id": "117833935366771821",
+        "url": "https://journa.host/@scottmstedman/117833935366771821"
       }
     }
   },
