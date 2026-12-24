@@ -1,6 +1,6 @@
 {
   "initialized": true,
-  "last_seen_id": "2135898898195714445",
+  "last_seen_id": "2135902829332328738",
   "posts": {
     "2120692205782552803": {
       "bluesky": {
@@ -3718,6 +3718,14 @@
       }
     },
     "2135898898195714445": {
+      "bluesky": {
+        "skipped": "reply parent not mirrored on Bluesky"
+      },
+      "mastodon": {
+        "skipped": "reply parent not mirrored on Mastodon"
+      }
+    },
+    "2135902829332328738": {
       "bluesky": {
         "skipped": "reply parent not mirrored on Bluesky"
       },
