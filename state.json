@@ -1,6 +1,6 @@
 {
   "initialized": true,
-  "last_seen_id": "2135897813288718502",
+  "last_seen_id": "2135898898195714445",
   "posts": {
     "2120692205782552803": {
       "bluesky": {
@@ -3715,6 +3715,14 @@
       "mastodon": {
         "id": "117833935366771821",
         "url": "https://journa.host/@scottmstedman/117833935366771821"
+      }
+    },
+    "2135898898195714445": {
+      "bluesky": {
+        "skipped": "reply parent not mirrored on Bluesky"
+      },
+      "mastodon": {
+        "skipped": "reply parent not mirrored on Mastodon"
       }
     }
   },
