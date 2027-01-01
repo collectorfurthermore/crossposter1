@@ -1,6 +1,6 @@
 {
   "initialized": true,
-  "last_seen_id": "2139139429818368035",
+  "last_seen_id": "2139140380981706915",
   "posts": {
     "2120692205782552803": {
       "bluesky": {
@@ -4159,6 +4159,27 @@
           "uri": "at://did:plc:euyf4mz2nnshoyvsp2rr7hmn/app.bsky.feed.post/3n63btkw2432g"
         },
         "uri": "at://did:plc:euyf4mz2nnshoyvsp2rr7hmn/app.bsky.feed.post/3n63djrqsms2j"
+      },
+      "mastodon": {
+        "skipped": "reply parent not mirrored on Mastodon"
+      }
+    },
+    "2139140220952133793": {
+      "bluesky": {
+        "cid": "bafyreica3ps4rp3v5p34hk3x7bnaljydfolveo4wwwz37fpkht4bmx53vu",
+        "root": {
+          "cid": "bafyreidpfrk2xjds6xmxyowwxisgp7dvgoyllikqja44rgghzzss6bjbmm",
+          "uri": "at://did:plc:euyf4mz2nnshoyvsp2rr7hmn/app.bsky.feed.post/3n63btkw2432g"
+        },
+        "uri": "at://did:plc:euyf4mz2nnshoyvsp2rr7hmn/app.bsky.feed.post/3n63e2zsuc72a"
+      },
+      "mastodon": {
+        "skipped": "reply parent not mirrored on Mastodon"
+      }
+    },
+    "2139140380981706915": {
+      "bluesky": {
+        "skipped": "exceeds Bluesky length limit"
       },
       "mastodon": {
         "skipped": "reply parent not mirrored on Mastodon"
