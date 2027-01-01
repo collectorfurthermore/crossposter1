@@ -1,6 +1,6 @@
 {
   "initialized": true,
-  "last_seen_id": "2139130460811022536",
+  "last_seen_id": "2139133938123829373",
   "posts": {
     "2120692205782552803": {
       "bluesky": {
@@ -4097,6 +4097,32 @@
       "mastodon": {
         "id": "117889024435065957",
         "url": "https://journa.host/@scottmstedman/117889024435065957"
+      }
+    },
+    "2139132914277437749": {
+      "bluesky": {
+        "cid": "bafyreialr5qkwbeyrolftekde4xscmbtsv6bchu6gxmjlis3kxrj4qvhm4",
+        "root": {
+          "cid": "bafyreidpfrk2xjds6xmxyowwxisgp7dvgoyllikqja44rgghzzss6bjbmm",
+          "uri": "at://did:plc:euyf4mz2nnshoyvsp2rr7hmn/app.bsky.feed.post/3n63btkw2432g"
+        },
+        "uri": "at://did:plc:euyf4mz2nnshoyvsp2rr7hmn/app.bsky.feed.post/3n63cfgp6db2v"
+      },
+      "mastodon": {
+        "skipped": "Mastodon reply parent unavailable"
+      }
+    },
+    "2139133938123829373": {
+      "bluesky": {
+        "cid": "bafyreiflvtehbr7226zr4bv6kmvq5u6sh2gjk2hhe27orsem5ui6s7wr3m",
+        "root": {
+          "cid": "bafyreidpfrk2xjds6xmxyowwxisgp7dvgoyllikqja44rgghzzss6bjbmm",
+          "uri": "at://did:plc:euyf4mz2nnshoyvsp2rr7hmn/app.bsky.feed.post/3n63btkw2432g"
+        },
+        "uri": "at://did:plc:euyf4mz2nnshoyvsp2rr7hmn/app.bsky.feed.post/3n63cfhc23v2h"
+      },
+      "mastodon": {
+        "skipped": "reply parent not mirrored on Mastodon"
       }
     }
   },
